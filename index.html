@@ -789,6 +789,23 @@ tr.is-highlight > :last-child { box-shadow: 12px 0 var(--fill-tertiary); }
         color: var(--text-primary); font: var(--type-small); cursor: pointer; text-align: left; }
       .x-list button:hover, .x-list button[aria-current="true"] { border-color: var(--stroke-primary); }
       .x-list b { font-weight: var(--weight-medium); white-space: nowrap; }
+      .x-days { grid-template-columns: repeat(7, 1fr); gap: 4px; }
+      body { padding-bottom: 112px; }
+      .x-time { position: fixed; z-index: 50; left: 50%; transform: translateX(-50%); bottom: max(12px, env(safe-area-inset-bottom));
+        width: min(calc(100% - 2 * var(--gutter)), var(--page-max)); display: flex; flex-wrap: wrap; align-items: center;
+        gap: 8px 12px; padding: 8px 12px; border-radius: var(--r-l); box-shadow: var(--hark-shadow); }
+      .x-tbtn { min-width: var(--tap); min-height: var(--tap); border: 1px solid rgba(255,255,255,0.18); border-radius: var(--r-pill);
+        background: transparent; color: #f2f5fa; font: var(--type-label); cursor: pointer; padding: 0 14px; }
+      .x-tbtn:hover { background: rgba(255,255,255,0.1); }
+      .x-tinfo { display: flex; align-items: center; gap: 8px; font: var(--type-small); white-space: nowrap; min-width: 0; font-variant-numeric: tabular-nums; }
+      .x-badge { font: var(--type-tag); letter-spacing: 0.04em; padding: 3px 8px; border-radius: var(--r-pill); background: #f2f5fa; color: #0a101e; }
+      .x-badge.is-fc { background: var(--fill-system-orange); color: #0a101e; }
+      .x-scrub { flex: 1 1 200px; min-width: 0; height: var(--tap); margin: 0; accent-color: #f2f5fa; cursor: pointer; }
+      .x-speed { display: flex; padding: 3px; border-radius: var(--r-pill); background: #182033; }
+      .x-speed button { min-width: var(--tap); min-height: var(--tap); border: 0; border-radius: var(--r-pill); background: #182033;
+        color: #f2f5fa; font: var(--type-label); cursor: pointer; padding: 0 10px; }
+      .x-speed button[aria-pressed="true"] { background: #f2f5fa; color: #0a101e; }
+      @media (max-width: 640px) { .x-scrub { order: 5; flex-basis: 100%; } body { padding-bottom: 168px; } .x-speed button { padding: 0 6px; } }
     </style>
   </head>
   <body>
@@ -1127,7 +1144,7 @@ tr.is-highlight > :last-child { box-shadow: 12px 0 var(--fill-tertiary); }
         function load() {
           var url = "https://api.open-meteo.com/v1/forecast?latitude=" + CITIES.map(function (c) { return c[1]; }).join(",") +
             "&longitude=" + CITIES.map(function (c) { return c[2]; }).join(",") +
-            "&current=temperature_2m,wind_speed_10m,weather_code,is_day,precipitation&daily=temperature_2m_max,temperature_2m_min,weather_code&forecast_days=5&timezone=auto";
+            "&current=temperature_2m,wind_speed_10m,weather_code,is_day,precipitation&daily=temperature_2m_max,temperature_2m_min,weather_code&hourly=temperature_2m,precipitation,wind_speed_10m,cloud_cover&forecast_days=7&timezone=auto";
           fetch(url).then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); }).then(function (j) {
             data = Array.isArray(j) ? j : [j]; lastUpdate = new Date(); render();
           }).catch(function () {
@@ -1197,6 +1214,140 @@ tr.is-highlight > :last-child { box-shadow: 12px 0 var(--fill-tertiary); }
             render();
           });
         });
+
+        /* ---------- 4D forecast ---------- */
+        var fc = false, playing = false, speed = 3, hourT = 0, HMAX = 167, lastHour = -1, fx = null, sunGlow = null, lastTs = 0;
+        var t0 = Math.floor(Date.now() / 3600000) * 3600000;
+        document.body.insertAdjacentHTML("beforeend",
+          '<div class="x-time x-glass" role="group" aria-label="Forecast time controls">' +
+          '<button type="button" class="x-tbtn" id="tPlay" aria-label="Play forecast">▶</button>' +
+          '<div class="x-tinfo"><span class="x-badge" id="tBadge">NOW</span><span id="tLabel">–</span></div>' +
+          '<input type="range" class="x-scrub" id="tScrub" min="0" max="167" step="1" value="0" aria-label="Forecast hour, up to 168 hours ahead">' +
+          '<div class="x-speed" role="group" aria-label="Playback speed"><button type="button" data-sp="3" aria-pressed="true">3h/s</button>' +
+          '<button type="button" data-sp="12" aria-pressed="false">12h/s</button><button type="button" data-sp="24" aria-pressed="false">24h/s</button></div>' +
+          '<button type="button" class="x-tbtn" id="tNow">NOW</button></div>');
+
+        function sunAt(now) {
+          if (!gl) return;
+          var utcH = now.getUTCHours() + now.getUTCMinutes() / 60 + now.getUTCSeconds() / 3600;
+          var doy = Math.floor((now.getTime() - Date.UTC(now.getUTCFullYear(), 0, 0)) / 86400000);
+          var decl = -23.44 * Math.cos((2 * Math.PI / 365) * (doy + 10));
+          var lon = (12 - utcH) * 15; if (lon < -180) lon += 360; if (lon > 180) lon -= 360;
+          sun.position.copy(toVec(decl, lon, 20));
+          if (sunGlow) sunGlow.position.copy(toVec(decl, lon, 40));
+        }
+        function glowTex(spots, inner) {
+          var cv = document.createElement("canvas"); cv.width = 128; cv.height = 128; var g = cv.getContext("2d");
+          spots.forEach(function (s) {
+            var gr = g.createRadialGradient(s[0], s[1], 0, s[0], s[1], s[2]);
+            gr.addColorStop(0, inner); gr.addColorStop(1, "rgba(255,255,255,0)"); g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+          });
+          return new THREE.CanvasTexture(cv);
+        }
+        function ensureFx() {
+          if (fx || !gl) return fx;
+          var cloudTex = glowTex([[42, 72, 32], [68, 58, 40], [92, 74, 30]], "rgba(255,255,255,0.95)");
+          var dropTex = glowTex([[64, 64, 64]], "rgba(190,220,255,1)");
+          sunGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex([[64, 64, 64]], "rgba(255,226,150,1)"), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+          sunGlow.scale.set(5, 5, 1); scene.add(sunGlow);
+          fx = CITIES.map(function (c) {
+            var n = toVec(c[1], c[2], 1).normalize();
+            var u = new THREE.Vector3(0, 1, 0).cross(n); if (u.lengthSq() < 1e-4) u.set(1, 0, 0); u.normalize();
+            var v = n.clone().cross(u).normalize();
+            var puff = new THREE.Sprite(new THREE.SpriteMaterial({ map: cloudTex, transparent: true, depthWrite: false, opacity: 0 }));
+            puff.position.copy(n.clone().multiplyScalar(R * 1.18).add(v.clone().multiplyScalar(0.14))); puff.visible = false; scene.add(puff);
+            var N = 60, seeds = [];
+            for (var k = 0; k < N; k++) seeds.push([(Math.random() - 0.5) * 0.2, (Math.random() - 0.5) * 0.2 + 0.14, Math.random()]);
+            var g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(N * 3), 3));
+            var rain = new THREE.Points(g, new THREE.PointsMaterial({ map: dropTex, color: 0x9fd0ff, size: 0.035, transparent: true, depthWrite: false }));
+            rain.visible = false; rain.frustumCulled = false; scene.add(rain);
+            return { n: n, u: u, v: v, puff: puff, rain: rain, seeds: seeds, N: N, on: 0 };
+          });
+          return fx;
+        }
+        function valAt(d, key, T) {
+          var h = d && d.hourly; if (!h || !h[key] || !h.time || !h.time.length) return null;
+          var base = Date.parse(h.time[0] + ":00Z") - (d.utc_offset_seconds || 0) * 1000, L = h.time.length;
+          var k = Math.max(0, Math.min(L - 1, (T - base) / 3600000)), a = Math.floor(k), b = Math.min(a + 1, L - 1);
+          var x = h[key][a], y = h[key][b]; if (x == null) return y; if (y == null) return x; return x + (y - x) * (k - a);
+        }
+        function applyFx(T) {
+          if (!data) return;
+          var hr = Math.floor((T - t0) / 3600000), redraw = hr !== lastHour; lastHour = hr;
+          ensureFx();
+          data.forEach(function (d, i) {
+            var temp = valAt(d, "temperature_2m", T), cc = valAt(d, "cloud_cover", T) || 0, pr = valAt(d, "precipitation", T) || 0;
+            if (fx && fx[i]) {
+              var e = fx[i], s = 0.12 + 0.38 * cc / 100;
+              e.puff.visible = cc > 3; e.puff.scale.set(s * 1.4, s, 1); e.puff.material.opacity = 0.25 + 0.5 * cc / 100;
+              e.on = pr > 0.02 ? Math.min(e.N, Math.round(12 + pr * 16)) : 0;
+              e.rain.visible = e.on > 0; e.rain.geometry.setDrawRange(0, e.on);
+            }
+            if (fc && gl && sprites[i] && temp != null) {
+              if (redraw) makeSprite(i, { temperature_2m: temp, weather_code: pr > 0.05 ? (temp <= 0 ? 71 : 61) : cc > 70 ? 3 : cc > 25 ? 2 : 0 });
+              var f = 0.8 + 0.5 * Math.max(0, Math.min(1, (temp + 30) / 75));
+              sprites[i].scale.set(0.42 * f, 0.184 * f, 1);
+            }
+          });
+        }
+        function syncUI() {
+          var T = fc ? t0 + hourT * 3600000 : Date.now();
+          $("tScrub").value = Math.round(hourT);
+          var b = $("tBadge"); b.textContent = fc ? "FORECAST" : "NOW"; b.classList.toggle("is-fc", fc);
+          $("tLabel").textContent = new Date(T).toLocaleString([], { timeZone: "UTC", weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) +
+            " UTC" + (fc ? " · +" + Math.round(hourT) + "h" : "");
+        }
+        function setPlay(on) {
+          playing = on; var p = $("tPlay");
+          p.textContent = on ? "❚❚" : "▶"; p.setAttribute("aria-label", on ? "Pause forecast" : "Play forecast");
+        }
+        function tick(ts) {
+          requestAnimationFrame(tick);
+          var dt = lastTs ? Math.min(0.1, (ts - lastTs) / 1000) : 0; lastTs = ts;
+          if (playing) { hourT += speed * dt; if (hourT >= HMAX) { hourT = HMAX; setPlay(false); } syncUI(); }
+          if (fc) { var T = t0 + hourT * 3600000; sunAt(new Date(T)); if (playing) applyFx(T); }
+          if (fx) fx.forEach(function (e) {
+            if (!e.on) return;
+            var p = e.rain.geometry.attributes.position.array;
+            for (var k = 0; k < e.on; k++) {
+              var sd = e.seeds[k]; sd[2] -= dt * 0.9; if (sd[2] < 0) sd[2] += 1;
+              var r = R * (1.02 + 0.15 * sd[2]);
+              p[k * 3] = e.n.x * r + e.u.x * sd[0] + e.v.x * sd[1];
+              p[k * 3 + 1] = e.n.y * r + e.u.y * sd[0] + e.v.y * sd[1];
+              p[k * 3 + 2] = e.n.z * r + e.u.z * sd[0] + e.v.z * sd[1];
+            }
+            e.rain.geometry.attributes.position.needsUpdate = true;
+          });
+        }
+        var baseRender = render;
+        render = function () {
+          baseRender(); lastHour = -1;
+          if (!fc) sprites.forEach(function (s) { if (s) s.scale.set(0.42, 0.184, 1); });
+          applyFx(fc ? t0 + hourT * 3600000 : Date.now());
+          if (!fc) sunAt(new Date());
+        };
+        $("tPlay").addEventListener("click", function () {
+          if (playing) { setPlay(false); return; }
+          if (!fc) { fc = true; hourT = Math.max(0, (Date.now() - t0) / 3600000); }
+          if (hourT >= HMAX) hourT = 0;
+          setPlay(true); syncUI();
+        });
+        $("tScrub").addEventListener("input", function () {
+          fc = true; hourT = +this.value; var T = t0 + hourT * 3600000;
+          applyFx(T); sunAt(new Date(T)); syncUI();
+        });
+        document.querySelectorAll(".x-speed button").forEach(function (b) {
+          b.addEventListener("click", function () {
+            speed = +b.getAttribute("data-sp");
+            document.querySelectorAll(".x-speed button").forEach(function (o) { o.setAttribute("aria-pressed", o === b ? "true" : "false"); });
+          });
+        });
+        $("tNow").addEventListener("click", function () {
+          fc = false; setPlay(false); hourT = Math.max(0, (Date.now() - t0) / 3600000);
+          render(); sunAt(new Date()); syncUI();
+        });
+        syncUI(); setInterval(function () { if (!fc) syncUI(); }, 60000);
+        requestAnimationFrame(tick);
 
         load();
         setInterval(load, 15 * 60 * 1000);
